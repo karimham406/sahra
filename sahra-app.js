@@ -269,7 +269,7 @@
     if (S.role || !S.config) return;
     var now = Date.now(), used = {};
     Object.keys(S.peerLast).forEach(function (r) { if (now - S.peerLast[r] < 70000) used[r] = 1; });
-    var order = ['A', 'B', 'C', 'D'].slice(0, S.config.max);
+    var order = ['A', 'B', 'C', 'D'].slice(0, S.config.max).filter(function (r) { return r !== 'A'; });
     var pick = null;
     for (var i = 0; i < order.length; i++) if (!used[order[i]]) { pick = order[i]; break; }
     if (!pick) { S.err = 'الغرفة كاملة'; render(); return; }
