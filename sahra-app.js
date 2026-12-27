@@ -536,11 +536,11 @@
     if (st.phase === 'roundOver') status = 'خلصت الجولة';
     else if (myTurn) {
       cls = ' mine';
-      if (D.hasMove(hand, ends)) status = S.sel ? 'اختار تحطها فين' : 'دورك — دوس على تيلة';
+      if (st.openerTile && !st.chain.length) status = 'افتح بتيلة ' + st.openerTile[0] + '-' + st.openerTile[1];
+      else if (D.hasMove(hand, ends)) status = S.sel ? 'اختار تحطها فين' : 'دورك — دوس على تيلة';
       else status = st.boneyard.length ? 'مفيش تيلة تنفع — اسحب من المكدس' : 'مفيش تيلة تنفع';
     } else {
       status = 'دور ' + nm(st.turn);
-      if (st.openerTile && !st.chain.length && st.turn === me) status = 'دورك — افتح بتيلة ' + st.openerTile[0] + '-' + st.openerTile[1];
     }
 
     /* actions */
