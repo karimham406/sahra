@@ -6,7 +6,11 @@
 
   var E = window.GameEngine;
   var D = E.Domino;
-  var BROKER = 'wss://broker.hivemq.com:8884/mqtt';
+  var BROKERS = [
+    { id: 'H', url: 'wss://broker.hivemq.com:8884/mqtt' },
+    { id: 'E', url: 'wss://broker.emqx.io:8084/mqtt' },
+    { id: 'M', url: 'wss://test.mosquitto.org:8081/mqtt' }
+  ];
   var ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   var PIPS = { 0: [], 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
   var GAMES = {
@@ -18,6 +22,7 @@
     screen: 'home', name: '', codeDraft: '', room: null, role: null,
     config: null, evts: [], seen: {}, maxN: 0, state: null,
     mq: null, conn: 'idle', peerLast: {}, sel: null, gotSnap: false, snapWait: null, outbox: [],
+    broker: null, finding: false, trouble: false, troubleTimer: null,
     err: '', lastScreen: null, pingTimer: null, retry: 0, reconnecting: false,
     joinWait: null
   };
@@ -30,7 +35,38 @@
     });
   }
   function rnd() { return Math.floor(Math.random() * 2147483647); }
-  function code5() { var s = ''; for (var i = 0; i < 5; i++) s += ALPHA[Math.floor(Math.random() * ALPHA.length)]; return s; }
+  function code5(prefix) {
+    var s = String(prefix || 'H');
+    for (var i = 0; i < 4; i++) s += ALPHA[Math.floor(Math.random() * ALPHA.length)];
+    return s;
+  }
+  /* the first character of a room code says which relay the room lives on,
+     so both phones always end up on the same one */
+  function brokerFor(code) {
+    var id = String(code || '').charAt(0).toUpperCase();
+    for (var i = 0; i < BROKERS.length; i++) if (BROKERS[i].id === id) return BROKERS[i];
+    return null;
+  }
+  function probeBroker(url, cb) {
+    var done = false, ws;
+    function finish(ok) {
+      if (done) return; done = true;
+      try { ws.close(); } catch (e) {}
+      cb(ok);
+    }
+    try { ws = new WebSocket(url, ['mqtt']); } catch (e) { return cb(false); }
+    var t = setTimeout(function () { finish(false); }, 5000);
+    ws.onopen = function () { clearTimeout(t); finish(true); };
+    ws.onerror = function () { clearTimeout(t); finish(false); };
+  }
+  function pickBroker(cb) {
+    var i = 0;
+    (function next() {
+      if (i >= BROKERS.length) return cb(null);
+      var b = BROKERS[i++];
+      probeBroker(b.url, function (ok) { if (ok) cb(b); else next(); });
+    })();
+  }
   var toastTimer = null;
   function toast(msg) {
     var t = $('toast');
@@ -94,12 +130,14 @@
     var will = null;
     if (S.role) will = { topic: tPres(), payload: JSON.stringify({ role: S.role, off: true, at: 0 }), retain: true };
     S.mq = new MqttMini({
-      url: BROKER,
+      url: (S.broker || BROKERS[0]).url,
       clientId: 'sahra-' + Math.random().toString(36).slice(2, 10),
       keepalive: 45,
       will: will,
       onConnect: function () {
         setConn('live');
+        S.trouble = false;
+        clearTimeout(S.troubleTimer);
         S.mq.subscribe(tGame());
         S.mq.subscribe(tSnap());
         S.mq.subscribe(tPresAll());
@@ -117,6 +155,10 @@
       onClose: function () { setConn('down'); }
     });
     S.mq.open();
+    clearTimeout(S.troubleTimer);
+    S.troubleTimer = setTimeout(function () {
+      if (!S.mq || !S.mq.connected) { S.trouble = true; render(); }
+    }, 9000);
   }
 
   function closeSockets() {
@@ -231,22 +273,40 @@
     var cfg = GAMES[key];
     if (!cfg) return;
     S.name = ($('nameInput') || {}).value || S.name || 'لاعب';
-    S.room = code5();
-    S.role = 'A';
-    S.config = { game: cfg.game, mode: cfg.mode, max: cfg.max, key: key };
-    S.evts = []; S.seen = {}; S.maxN = 0; S.state = null; S.peerLast = {};
-    saveSession();
-    openSockets();
-    send({ t: 'config', game: cfg.game, mode: cfg.mode, max: cfg.max, key: key });
-    send({ t: 'name', by: 'A', name: S.name });
-    setTimeout(ping, 400);
+    S.err = '';
+    S.finding = true;
     S.screen = 'lobby';
     render();
+    pickBroker(function (b) {
+      S.finding = false;
+      if (!b) {
+        S.err = 'مش قادر أوصل بأي سيرفر دلوقتي — اتأكد من النت وجرب تاني.';
+        S.screen = 'home';
+        render();
+        return;
+      }
+      S.broker = b;
+      S.room = code5(b.id);
+      S.role = 'A';
+      S.config = { game: cfg.game, mode: cfg.mode, max: cfg.max, key: key };
+      S.evts = []; S.seen = {}; S.maxN = 0; S.state = null; S.peerLast = {};
+      S.trouble = false;
+      saveSession();
+      openSockets();
+      send({ t: 'config', game: cfg.game, mode: cfg.mode, max: cfg.max, key: key });
+      send({ t: 'name', by: 'A', name: S.name });
+      setTimeout(ping, 600);
+      render();
+    });
   }
 
   function joinRoom(code) {
     code = String(code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (code.length < 4) { S.err = 'اكتب كود الغرفة صح'; render(); return; }
+    var br = brokerFor(code);
+    if (!br) { S.err = 'الكود ده مش صح — خد الكود من صاحب الغرفة تاني.'; render(); return; }
+    S.broker = br;
+    S.trouble = false;
     S.name = ($('nameInput') || {}).value || S.name || 'لاعب';
     S.room = code;
     S.role = null;
@@ -258,11 +318,16 @@
     openSockets();
     clearTimeout(S.joinWait);
     S.joinWait = setTimeout(function () {
-      if (!S.config) {
-        S.err = 'مفيش غرفة بالكود ده. اتأكد من الكود أو خلّي صاحب الغرفة يبعتهولك تاني.';
-        S.room = null; S.screen = 'home'; closeSockets(); render();
+      if (S.config) return;
+      if (S.mq && !S.mq.connected) {
+        S.trouble = true;
+        S.err = 'مش قادر أوصل بالسيرفر — اتأكد من النت وجرب تاني.';
+        render();
+        return;
       }
-    }, 3000);
+      S.err = 'مفيش غرفة بالكود ده. اتأكد من الكود أو خلّي صاحب الغرفة يبعتهولك تاني.';
+      S.room = null; S.screen = 'home'; closeSockets(); render();
+    }, 6000);
   }
 
   function claimSeat() {
@@ -331,6 +396,7 @@
   /* ---------------- render ---------------- */
   function render() {
     var app = $('app');
+    if (S.finding) { app.innerHTML = findingHtml(); S.lastScreen = 'finding'; return; }
     var scr = S.room ? (S.state && S.state.phase && S.state.phase !== 'waiting' && S.state.round > 0 ? 'game' : 'lobby') : S.screen;
     if (scr === 'game' && (!S.state || S.state.phase === 'waiting')) scr = 'lobby';
 
@@ -344,6 +410,12 @@
       if ($('nameInput') && S.name) $('nameInput').value = S.name;
     }
     S.lastScreen = scr;
+  }
+
+  function findingHtml() {
+    return '<div class="wrap center"><div class="brand">' +
+      '<div class="mark"><svg viewBox="0 0 64 64"><rect x="16" y="6" width="32" height="52" rx="8" fill="#f8f1e1"/><circle cx="26" cy="20" r="4" fill="#1e2c29"/><circle cx="38" cy="20" r="4" fill="#1e2c29"/><circle cx="26" cy="44" r="4" fill="#1e2c29"/><circle cx="38" cy="44" r="4" fill="#1e2c29"/></svg></div>' +
+      '<h1>بندور على سيرفر</h1><p>ثانية واحدة…</p></div></div>';
   }
 
   function homeHtml() {
@@ -417,6 +489,7 @@
       '</div>' +
       '<ul class="slots">' + slots + '</ul>' +
       btn +
+      (S.trouble ? '<p class="err">مش قادر أوصل بالسيرفر. اتأكد من النت.</p><div style="text-align:center"><button class="btn small" data-act="retry">جرب تاني</button></div>' : '') +
       '<p class="err">' + esc(S.err) + '</p>' +
       '<p class="hint">لازم تكونوا ' + max + ' على نفس الكود. سيبوا الشاشة مفتوحة.</p>' +
       '<button class="btn ghost small" style="margin-top:10px" data-act="leave">خروج</button>' +
@@ -556,6 +629,7 @@
       var msg = 'يلا نلعب ' + ((S.config && GAMES[S.config.key]) ? GAMES[S.config.key].name : '') + ' 🁫\n' + link + '\nالكود: ' + S.room;
       window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank');
     }
+    else if (act === 'retry') { S.err = ''; S.trouble = false; openSockets(); render(); }
     else if (act === 'start') { startGame(); }
     else if (act === 'leave') { leave(); }
     else if (act === 'tap') { tapTile(el.getAttribute('data-key')); }
@@ -588,6 +662,8 @@
     var params = new URLSearchParams(location.search);
     var roomParam = params.get('room');
     if (sess && sess.room && sess.role) {
+      S.broker = brokerFor(sess.room);
+      if (!S.broker) { try { sessionStorage.removeItem('sahra'); } catch (e) {} render(); return; }
       S.room = sess.room; S.role = sess.role; S.name = sess.name || '';
       openSockets();
       setTimeout(ping, 500);
