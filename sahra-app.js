@@ -22,7 +22,7 @@
     screen: 'home', name: '', codeDraft: '', room: null, role: null,
     config: null, evts: [], seen: {}, maxN: 0, state: null,
     mq: null, conn: 'idle', peerLast: {}, sel: null, gotSnap: false, snapWait: null, outbox: [],
-    broker: null, finding: false, trouble: false, troubleTimer: null,
+    broker: null, finding: false, trouble: false, troubleTimer: null, claiming: false,
     err: '', lastScreen: null, pingTimer: null, retry: 0, reconnecting: false,
     joinWait: null
   };
@@ -138,9 +138,9 @@
         setConn('live');
         S.trouble = false;
         clearTimeout(S.troubleTimer);
-        S.mq.subscribe(tGame());
-        S.mq.subscribe(tSnap());
         S.mq.subscribe(tPresAll());
+        S.mq.subscribe(tSnap());
+        S.mq.subscribe(tGame());
         flushOutbox();
         ping();
         if (S.role) S.mq.publish(tGame(), JSON.stringify({ t: 'sync', by: S.role }), false);
@@ -331,6 +331,13 @@
   }
 
   function claimSeat() {
+    if (S.role || !S.config || S.claiming) return;
+    S.claiming = true;
+    setTimeout(doClaimSeat, 1300);
+  }
+
+  function doClaimSeat() {
+    S.claiming = false;
     if (S.role || !S.config) return;
     var now = Date.now(), used = {};
     Object.keys(S.peerLast).forEach(function (r) { if (now - S.peerLast[r] < 70000) used[r] = 1; });
