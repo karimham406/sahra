@@ -156,7 +156,8 @@
       if (e.t === 'config' && !S.config) S.config = cfgOf(e);
       added++;
     }
-    if (added) rebuild();
+    if (!S.role && S.config) claimSeat();
+    else if (added) rebuild();
   }
 
   function publishSnap(retain) {
@@ -185,6 +186,7 @@
     if (typeof o.n === 'number' && o.n + 1 > S.maxN) S.maxN = o.n + 1;
     if (o.t === 'config' && !S.config && o.by === S.role) S.config = cfgOf(o);
     if (o.t === 'config' && !S.config) S.config = cfgOf(o);
+    if (!S.role && S.config) { claimSeat(); return; }
     rebuild();
   }
 
