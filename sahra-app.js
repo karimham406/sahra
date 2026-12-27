@@ -17,7 +17,7 @@
   var S = {
     screen: 'home', name: '', codeDraft: '', room: null, role: null,
     config: null, evts: [], seen: {}, maxN: 0, state: null,
-    mq: null, conn: 'idle', peerLast: {}, sel: null, gotSnap: false, snapWait: null,
+    mq: null, conn: 'idle', peerLast: {}, sel: null, gotSnap: false, snapWait: null, outbox: [],
     err: '', lastScreen: null, pingTimer: null, retry: 0, reconnecting: false,
     joinWait: null
   };
@@ -73,6 +73,20 @@
     }
   }
 
+  function pub(topic, payload, retain) {
+    if (S.mq && S.mq.publish(topic, payload, retain)) return true;
+    S.outbox.push([topic, payload, retain]);
+    if (S.outbox.length > 60) S.outbox.shift();
+    return false;
+  }
+
+  function flushOutbox() {
+    var q = S.outbox; S.outbox = [];
+    for (var i = 0; i < q.length; i++) {
+      if (S.mq) S.mq.publish(q[i][0], q[i][1], q[i][2]);
+    }
+  }
+
   function openSockets() {
     if (!S.room) return;
     closeSockets();
@@ -89,13 +103,14 @@
         S.mq.subscribe(tGame());
         S.mq.subscribe(tSnap());
         S.mq.subscribe(tPresAll());
+        flushOutbox();
         ping();
         if (S.role) S.mq.publish(tGame(), JSON.stringify({ t: 'sync', by: S.role }), false);
         clearTimeout(S.snapWait);
         if (!S.gotSnap) {
           S.snapWait = setTimeout(function () {
             if (!S.gotSnap && !S.evts.length && !S.config) noRoom();
-          }, 3500);
+          }, 5000);
         }
       },
       onMessage: function (topic, payload) { onWire(topic, payload); },
@@ -145,13 +160,13 @@
   }
 
   function publishSnap(retain) {
-    if (!S.mq || !S.evts.length) return;
-    S.mq.publish(tSnap(), JSON.stringify({ t: 'snap', events: S.evts }), retain !== false);
+    if (!S.evts.length) return;
+    pub(tSnap(), JSON.stringify({ t: 'snap', events: S.evts }), retain !== false);
   }
 
   function ping() {
-    if (!S.room || !S.role || !S.mq) return;
-    S.mq.publish(tPres(), JSON.stringify({ role: S.role, name: S.name || '', at: Date.now() }), true);
+    if (!S.room || !S.role) return;
+    pub(tPres(), JSON.stringify({ role: S.role, name: S.name || '', at: Date.now() }), true);
   }
 
   function onPres(o) {
@@ -180,10 +195,8 @@
     ev.n = S.maxN++;
     if (!ev.by) ev.by = S.role;
     onGame(ev);
-    if (S.mq) {
-      if (!S.mq.publish(tGame(), JSON.stringify(ev), false)) toast('مش قادر أبعت الحركة — اتأكد من النت');
-      publishSnap(true);
-    }
+    pub(tGame(), JSON.stringify(ev), false);
+    publishSnap(true);
   }
 
   function rebuild() {
